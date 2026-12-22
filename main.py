@@ -6,10 +6,20 @@ from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from pypdf import PdfReader
 
+from pydantic import BaseModel
+
+from llm import ask
+
+from fastapi.responses import FileResponse
+
+
 DB_PATH = Path("documentos.db")
 
 app = FastAPI(title="Asistente de documentos")
 
+@app.get("/")
+def home():
+    return FileResponse("static/index.html")
 
 def get_connection():
     connection = sqlite3.connect(DB_PATH)
@@ -87,3 +97,63 @@ def get_document(document_id: int):
     if row is None:
         raise HTTPException(status_code=404, detail="Documento no encontrado")
     return dict(row)
+
+def split_chunks(text: str, size: int = 800) -> list[str]:
+    paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
+    chunks: list[str] = []
+    current = ""
+    for paragraph in paragraphs:
+        if len(current) + len(paragraph) + 1 > size and current:
+            chunks.append(current)
+            current = paragraph
+        else:
+            current = f"{current}\n{paragraph}".strip()
+    if current:
+        chunks.append(current)
+    return chunks or [text]
+
+
+def relevant_chunks(question: str, chunks: list[str], limit: int = 4) -> list[tuple[int, str]]:
+    words = {w.lower() for w in question.split() if len(w) > 3}
+    scored = [
+        (sum(word in chunk.lower() for word in words), index, chunk)
+        for index, chunk in enumerate(chunks, start=1)
+    ]
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [(index, chunk) for _, index, chunk in scored[:limit]]
+
+
+@app.post("/documents/{document_id}/summary")
+def summarize_document(document_id: int):
+    document = get_document(document_id)
+    chunks = split_chunks(document["text"])
+    context = "\n\n".join(f"[{i}] {chunk}" for i, chunk in enumerate(chunks, start=1))
+    summary = ask(
+        "Eres un asistente interno. Resume en español, en un párrafo breve, "
+        "usando solo el documento. Cita los fragmentos con [n].",
+        f"Documento:\n{context}",
+    )
+    return {"document_id": document_id, "summary": summary}
+
+
+class Question(BaseModel):
+    question: str
+
+
+@app.post("/documents/{document_id}/ask")
+def ask_document(document_id: int, payload: Question):
+    document = get_document(document_id)
+    chunks = split_chunks(document["text"])
+    selected = relevant_chunks(payload.question, chunks)
+    context = "\n\n".join(f"[{i}] {chunk}" for i, chunk in selected)
+    answer = ask(
+        "Eres un asistente interno. Responde en español usando solo los fragmentos. "
+        "Cita cada afirmación con [n]. Si la respuesta no está en los fragmentos, "
+        "responde exactamente: No consta en el documento.",
+        f"Fragmentos:\n{context}\n\nPregunta: {payload.question}",
+    )
+    return {
+        "document_id": document_id,
+        "answer": answer,
+        "sources": [{"chunk": i, "text": chunk} for i, chunk in selected],
+    }

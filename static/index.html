@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Asistente de documentos</title>
+  <style>
+    body { font-family: sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    section { margin-bottom: 1.5rem; }
+    #resultado { white-space: pre-wrap; background: #f4f4f4; padding: 1rem; border-radius: 8px; }
+    input[type="text"] { width: 70%; padding: 0.4rem; }
+    button { padding: 0.4rem 0.8rem; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Asistente de documentos</h1>
+
+  <section>
+    <h2>1. Subir documento</h2>
+    <input type="file" id="archivo" accept=".txt,.pdf">
+    <button id="subir">Subir</button>
+    <p id="estado"></p>
+  </section>
+
+  <section>
+    <h2>2. Resumen y preguntas</h2>
+    <button id="resumir" disabled>Resumir</button>
+    <input type="text" id="pregunta" placeholder="Escribe tu pregunta">
+    <button id="preguntar" disabled>Preguntar</button>
+  </section>
+
+  <div id="resultado">Sube un documento para empezar.</div>
+
+  <script>
+    let documentId = null;
+    const resultado = document.getElementById("resultado");
+
+    async function mostrar(promesa, campo) {
+      resultado.textContent = "Pensando...";
+      const respuesta = await promesa;
+      const datos = await respuesta.json();
+      resultado.textContent = datos[campo] || JSON.stringify(datos, null, 2);
+    }
+
+    document.getElementById("subir").onclick = async () => {
+      const archivo = document.getElementById("archivo").files[0];
+      if (!archivo) return;
+      const form = new FormData();
+      form.append("file", archivo);
+      const respuesta = await fetch("/documents", { method: "POST", body: form });
+      const datos = await respuesta.json();
+      documentId = datos.id;
+      document.getElementById("estado").textContent =
+        `Subido: ${datos.filename} (id ${datos.id}, ${datos.characters} caracteres)`;
+      document.getElementById("resumir").disabled = false;
+      document.getElementById("preguntar").disabled = false;
+    };
+
+    document.getElementById("resumir").onclick = () =>
+      mostrar(fetch(`/documents/${documentId}/summary`, { method: "POST" }), "summary");
+
+    document.getElementById("preguntar").onclick = () =>
+      mostrar(fetch(`/documents/${documentId}/ask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: document.getElementById("pregunta").value })
+      }), "answer");
+  </script>
+</body>
+</html>
